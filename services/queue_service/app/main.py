@@ -16,6 +16,18 @@ from services.queue_service.app.schemas import (
     AssignmentRequest,
     AssignmentResponse,
 )
+import structlog
+
+from observability.logging import (
+    configure_logging,
+)
+from observability.middleware import (
+    request_logging_middleware,
+)
+
+configure_logging("queue-service")
+
+logger = structlog.get_logger()
 
 
 @asynccontextmanager
@@ -32,6 +44,7 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
+app.middleware("http")(request_logging_middleware)
 
 
 @app.get("/health")
@@ -59,11 +72,19 @@ async def assign_agent(
     request: AssignmentRequest,
 ):
     repository = QueueRepository(get_pool())
-
+    logger.info(
+        "assignment_received",
+        handoff_id=request.handoff_id,
+        required_skill=request.required_skill,
+    )
     try:
         assignment = await repository.assign(request)
 
     except NoCapacityError as exc:
+        logger.warning(
+            "assignment_no_capacity",
+            handoff_id=request.handoff_id,
+        )
         raise HTTPException(
             status_code=409,
             detail={
@@ -73,6 +94,10 @@ async def assign_agent(
         ) from exc
 
     except AssignmentConflictError as exc:
+        logger.warning(
+            "assignment_conflict",
+            handoff_id=request.handoff_id,
+        )
         raise HTTPException(
             status_code=409,
             detail={
@@ -81,6 +106,11 @@ async def assign_agent(
             },
         ) from exc
 
+    logger.info(
+        "assignment_completed",
+        handoff_id=assignment["handoff_id"],
+        agent_id=assignment["agent_id"],
+    )
     return AssignmentResponse(
         handoff_id=assignment["handoff_id"],
         agent_id=assignment["agent_id"],

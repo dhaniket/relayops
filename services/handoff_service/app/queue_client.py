@@ -7,6 +7,9 @@ QUEUE_SERVICE_BASE_URL = os.getenv(
     "QUEUE_SERVICE_BASE_URL",
     "http://127.0.0.1:8201",
 )
+from observability.context import (
+    get_request_id,
+)
 
 
 class QueueNoCapacityError(Exception):
@@ -35,11 +38,17 @@ async def request_assignment(
             1,
             max_attempts + 1,
         ):
+            request_id = get_request_id()
 
+            headers = {}
+
+            if request_id:
+                headers["X-Request-ID"] = request_id
             try:
                 response = await client.post(
                     (f"{QUEUE_SERVICE_BASE_URL}" "/internal/v1/assignments"),
                     json=assignment_request,
+                    headers=headers,
                 )
 
             except (

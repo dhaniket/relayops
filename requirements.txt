@@ -5,3 +5,4 @@ pytest
 pytest-asyncio
 asyncpg
 python-dotenv
+structlog

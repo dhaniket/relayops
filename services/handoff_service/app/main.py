@@ -33,6 +33,18 @@ from services.handoff_service.app.schemas import (
     HandoffCreateRequest,
     HandoffResponse,
 )
+import structlog
+
+from observability.logging import (
+    configure_logging,
+)
+from observability.middleware import (
+    request_logging_middleware,
+)
+
+configure_logging("handoff-service")
+
+logger = structlog.get_logger()
 
 
 @asynccontextmanager
@@ -49,6 +61,7 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
+app.middleware("http")(request_logging_middleware)
 
 
 def to_response(
@@ -127,6 +140,13 @@ async def create_handoff(
             key_hash=key_hash,
             request_hash=request_hash,
         )
+        logger.info(
+            "handoff_loaded",
+            handoff_id=row["handoff_id"],
+            conversation_id=row["conversation_id"],
+            created=created,
+            status=row["status"],
+        )
 
     except IdempotencyConflictError as exc:
         raise HTTPException(
@@ -147,17 +167,35 @@ async def create_handoff(
         "required_skill": (row["required_skill"]),
         "priority": row["priority"],
     }
-
+    logger.info(
+        "assignment_requested",
+        handoff_id=row["handoff_id"],
+        required_skill=row["required_skill"],
+    )
     try:
         assignment = await request_assignment(assignment_request)
+        logger.info(
+            "handoff_assigned",
+            handoff_id=row["handoff_id"],
+            agent_id=assignment["agent_id"],
+        )
 
     except QueueNoCapacityError:
         await repository.mark_waiting(row["handoff_id"])
+        logger.warning(
+            "handoff_waiting_for_agent",
+            handoff_id=row["handoff_id"],
+        )
 
     except QueueUnavailableError as exc:
         await repository.mark_retry_pending(
             row["handoff_id"],
             str(exc),
+        )
+        logger.warning(
+            "handoff_retry_pending",
+            handoff_id=row["handoff_id"],
+            error=str(exc),
         )
 
     except QueueRejectedError as exc:
