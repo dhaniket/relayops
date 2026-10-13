@@ -41,9 +41,25 @@ from observability.logging import (
 from observability.middleware import (
     request_logging_middleware,
 )
+from prometheus_client import (
+    make_asgi_app,
+)
+
+from observability.metrics import (
+    create_metrics_middleware,
+    HANDOFF_OUTCOMES_TOTAL,
+    HANDOFFS_CREATED_TOTAL,
+)
+from observability.tracing import (
+    configure_tracing,
+    instrument_fastapi,
+)
 
 configure_logging("handoff-service")
-
+tracer_provider = configure_tracing(
+    "handoff-service",
+    instrument_httpx2=True,
+)
 logger = structlog.get_logger()
 
 
@@ -62,6 +78,18 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.middleware("http")(request_logging_middleware)
+app.middleware("http")(create_metrics_middleware("handoff-service"))
+
+metrics_app = make_asgi_app()
+
+app.mount(
+    "/metrics",
+    metrics_app,
+)
+instrument_fastapi(
+    app,
+    tracer_provider,
+)
 
 
 def to_response(
@@ -140,6 +168,8 @@ async def create_handoff(
             key_hash=key_hash,
             request_hash=request_hash,
         )
+        if created:
+            HANDOFFS_CREATED_TOTAL.inc()
         logger.info(
             "handoff_loaded",
             handoff_id=row["handoff_id"],
@@ -182,6 +212,7 @@ async def create_handoff(
 
     except QueueNoCapacityError:
         await repository.mark_waiting(row["handoff_id"])
+        HANDOFF_OUTCOMES_TOTAL.labels(outcome="waiting_for_agent").inc()
         logger.warning(
             "handoff_waiting_for_agent",
             handoff_id=row["handoff_id"],
@@ -192,6 +223,7 @@ async def create_handoff(
             row["handoff_id"],
             str(exc),
         )
+        HANDOFF_OUTCOMES_TOTAL.labels(outcome="retry_pending").inc()
         logger.warning(
             "handoff_retry_pending",
             handoff_id=row["handoff_id"],
@@ -211,6 +243,7 @@ async def create_handoff(
             agent_name=assignment["agent_name"],
             queue_name=assignment["queue_name"],
         )
+    HANDOFF_OUTCOMES_TOTAL.labels(outcome="assigned").inc()
 
     updated = await repository.get(row["handoff_id"])
 

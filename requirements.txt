@@ -6,3 +6,10 @@ pytest-asyncio
 asyncpg
 python-dotenv
 structlog
+prometheus-client
+opentelemetry-api
+opentelemetry-sdk
+opentelemetry-exporter-otlp-proto-http
+opentelemetry-instrumentation-fastapi
+opentelemetry-instrumentation-asyncpg
+opentelemetry-instrumentation-httpx>=0.65b0

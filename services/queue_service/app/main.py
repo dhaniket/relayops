@@ -24,9 +24,20 @@ from observability.logging import (
 from observability.middleware import (
     request_logging_middleware,
 )
+from prometheus_client import (
+    make_asgi_app,
+)
+from observability.metrics import (
+    create_metrics_middleware,
+    QUEUE_ASSIGNMENTS_TOTAL,
+)
+from observability.tracing import (
+    configure_tracing,
+    instrument_fastapi,
+)
 
 configure_logging("queue-service")
-
+tracer_provider = configure_tracing("queue-service")
 logger = structlog.get_logger()
 
 
@@ -45,6 +56,18 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.middleware("http")(request_logging_middleware)
+app.middleware("http")(create_metrics_middleware("queue-service"))
+
+metrics_app = make_asgi_app()
+
+app.mount(
+    "/metrics",
+    metrics_app,
+)
+instrument_fastapi(
+    app,
+    tracer_provider,
+)
 
 
 @app.get("/health")
@@ -81,6 +104,7 @@ async def assign_agent(
         assignment = await repository.assign(request)
 
     except NoCapacityError as exc:
+        QUEUE_ASSIGNMENTS_TOTAL.labels(outcome="no_capacity").inc()
         logger.warning(
             "assignment_no_capacity",
             handoff_id=request.handoff_id,
@@ -94,6 +118,7 @@ async def assign_agent(
         ) from exc
 
     except AssignmentConflictError as exc:
+        QUEUE_ASSIGNMENTS_TOTAL.labels(outcome="conflict").inc()
         logger.warning(
             "assignment_conflict",
             handoff_id=request.handoff_id,
@@ -106,6 +131,7 @@ async def assign_agent(
             },
         ) from exc
 
+    QUEUE_ASSIGNMENTS_TOTAL.labels(outcome="assigned").inc()
     logger.info(
         "assignment_completed",
         handoff_id=assignment["handoff_id"],
