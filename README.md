@@ -1,69 +1,56 @@
 # RelayOps
 
-RelayOps is a fault-tolerant human-handoff routing backend for conversational AI platforms.
+**Fault-tolerant escalation routing and agent assignment backend**
 
-The project was built as a focused distributed-systems exercise around a realistic conversational-AI use case: transferring a conversation from an automated assistant to a human support agent while preserving context, preventing duplicate work, surviving service failures, and coordinating concurrent agent assignments safely.
+RelayOps is a distributed backend that coordinates human-agent assignments based on required skills, availability and capacity. It uses two independent FastAPI services and durable PostgreSQL state to prevent duplicate assignments, preserve escalation context and handle partial service failures.
 
-## What RelayOps Demonstrates
+The system is designed for integration with external applications that require reliable escalation routing. It does not implement an AI assistant or an LLM.
 
-RelayOps focuses on:
+## Key Features
 
-- microservice boundaries
-- synchronous service-to-service HTTP communication
-- durable state with Neon PostgreSQL
-- state-machine design
-- client-facing idempotency
-- internal service idempotency
-- bounded retries and backoff
-- partial-failure recovery
-- PostgreSQL transactions
-- concurrency control with `FOR UPDATE SKIP LOCKED`
-- crash recovery
-- horizontal-scaling reasoning
-- system-design trade-offs
+- **Microservice architecture:** independent Handoff and Queue services with separate data ownership.
+- **Skill-based routing:** select eligible agents according to skill and available capacity.
+- **Two-level idempotency:** safe retries at the client-facing and internal assignment APIs.
+- **Concurrency control:** PostgreSQL transactions and `FOR UPDATE SKIP LOCKED` protect agent capacity.
+- **Fault tolerance:** bounded retries with exponential backoff for transient dependency failures.
+- **Durable state:** persisted handoffs, assignments and agent load survive service restarts.
+- **Observability:** structured logging, request context, Prometheus metrics and OpenTelemetry instrumentation, with local monitoring configuration.
+- **Integration testing:** concurrent assignment requests and database invariant checks.
 
-It intentionally does **not** add Kafka, RabbitMQ, Redis, or LLM functionality because those are not required for the core Day 10 learning goals.
+## Technology Stack
+
+| Category | Technologies |
+| --- | --- |
+| Language and API | Python 3, FastAPI, Pydantic |
+| Service communication | HTTPX, REST APIs |
+| Persistence | Neon PostgreSQL, asyncpg |
+| Testing | pytest, pytest-asyncio |
+| Observability | Structlog, Prometheus, OpenTelemetry |
+| Local monitoring | Docker Compose, Grafana |
+| API documentation | Swagger / OpenAPI |
 
 ## Architecture
 
-```text
-                   Conversational AI / Bot / Client
-                               |
-                               | POST /api/v1/handoffs
-                               | Idempotency-Key
-                               v
-                    +-----------------------+
-                    |    Handoff Service    |
-                    |        :8200          |
-                    +-----------+-----------+
-                                |
-                                | owns
-                                v
-                     Neon PostgreSQL
-                     handoff.handoffs
-                                |
-                                | synchronous HTTP
-                                v
-                    +-----------------------+
-                    |     Queue Service     |
-                    |        :8201          |
-                    +-----------+-----------+
-                                |
-                                | owns
-                                v
-                     Neon PostgreSQL
-                     queue.agents
-                     queue.assignments
+```mermaid
+flowchart TD
+    C[External client] -->|POST /api/v1/handoffs + Idempotency-Key| H[Handoff Service :8200]
+    H -->|Synchronous HTTP| Q[Queue Service :8201]
+    subgraph DB[Neon PostgreSQL]
+        HD[(handoff.handoffs)]
+        QD[(queue.agents and queue.assignments)]
+    end
+    H -->|Owns| HD
+    Q -->|Owns| QD
 ```
 
-RelayOps uses one Neon database for development convenience, but each service owns a separate schema.
+RelayOps uses one Neon database for development convenience, with separate schemas for each service. Services do not directly query each other's private tables. All cross-service operations go through the HTTP API.
 
-```text
-handoff.* -> Handoff Service
-queue.*   -> Queue Service
-```
+| Service | Owned schema | Local API documentation |
+| --- | --- | --- |
+| Handoff | `handoff.*` | [Swagger :8200](http://127.0.0.1:8200/docs) |
+| Queue | `queue.*` | [Swagger :8201](http://127.0.0.1:8201/docs) |
 
-Services do not directly query each other's private tables.
+The links above are local endpoints, available after starting the services. RelayOps is not hosted publicly.
 
 ## Services
 
@@ -82,6 +69,7 @@ http://127.0.0.1:8200/docs
 ```
 
 Responsibilities:
+
 - receive human-handoff requests
 - preserve conversation/customer context
 - map escalation reasons to required skills
@@ -106,6 +94,7 @@ http://127.0.0.1:8201/docs
 ```
 
 Responsibilities:
+
 - store support agents
 - store skills
 - track active load and capacity
@@ -117,56 +106,53 @@ Responsibilities:
 
 ```text
 relayops/
-|
-|-- services/
-|   |
-|   |-- handoff_service/
-|   |   |-- app/
-|   |       |-- db.py
-|   |       |-- idempotency.py
-|   |       |-- main.py
-|   |       |-- queue_client.py
-|   |       |-- repository.py
-|   |       |-- routing.py
-|   |       `-- schemas.py
-|   |
-|   `-- queue_service/
-|       |-- app/
-|           |-- db.py
-|           |-- main.py
-|           |-- repository.py
-|           `-- schemas.py
-|
-|-- tests/
-|   `-- integration/
-|       `-- test_queue_concurrency.py
-|
-|-- docs/
-|   `-- system-design.md
-|
-|-- .env
-|-- .env.example
-|-- .gitignore
-|-- requirements.txt
-`-- README.md
+├── services/
+│   ├── handoff_service/app/
+│   │   ├── db.py
+│   │   ├── idempotency.py
+│   │   ├── main.py
+│   │   ├── queue_client.py
+│   │   ├── repository.py
+│   │   ├── routing.py
+│   │   └── schemas.py
+│   └── queue_service/app/
+│       ├── db.py
+│       ├── main.py
+│       ├── repository.py
+│       └── schemas.py
+├── observability/
+│   ├── context.py
+│   ├── logging.py
+│   ├── metrics.py
+│   ├── middleware.py
+│   ├── tracing.py
+│   └── __init__.py
+├── monitoring/
+│   ├── docker-compose.yml
+│   ├── grafana/
+│   └── prometheus/prometheus.yml
+├── tests/integration/test_queue_concurrency.py
+├── docs/system-design.md
+├── .env.example
+├── .gitignore
+├── requirements.txt
+└── README.md
 ```
-
-## Technology Stack
-
-- Python 3
-- FastAPI
-- HTTPX
-- Pydantic
-- Neon PostgreSQL
-- asyncpg
-- pytest
-- pytest-asyncio
 
 ## Setup
 
-### 1. Create and activate a virtual environment
+### Prerequisites
+
+- Python 3 and pip
+- A Neon PostgreSQL database
+- Git
+- Docker with Compose (optional, for local monitoring)
+
+### 1. Clone and create a virtual environment
 
 ```powershell
+git clone https://github.com/dhaniket/relayops.git
+cd relayops
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
@@ -177,25 +163,23 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-### 3. Configure Neon
+### 3. Configure the environment
 
-Create:
-
-```text
-.env
+```powershell
+Copy-Item .env.example .env
 ```
 
-Add your Neon PostgreSQL connection string:
+Replace the placeholder database URL with your own Neon connection string.
 
-```env
+```dotenv
+QUEUE_SERVICE_BASE_URL=http://127.0.0.1:8201
 DATABASE_URL=postgresql://USER:PASSWORD@YOUR_NEON_ENDPOINT/neondb?sslmode=require
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces
 ```
 
-Keep `sslmode=require`.
+Keep `sslmode=require` for Neon. Never commit `.env`. The tracing endpoint is a local configuration value; a compatible OTLP receiver must be running to collect exported traces.
 
-Do not commit `.env`.
-
-A safe example can be stored in `.env.example`.
+Use a dedicated development or test database, not a production database.
 
 ## Run the Services
 
@@ -295,23 +279,18 @@ The Handoff Service interprets escalation reasons. The Queue Service only receiv
 
 ## Handoff State Machine
 
-```text
-                     REQUESTED
-                         |
-                         v
-                     ASSIGNING
-                   /     |      \
-                  /      |       \
-                 v       v        v
-           ASSIGNED   WAITING   RETRY_PENDING
-                        |             |
-                        |             |
-                   capacity       dependency
-                    returns        recovers
-                        |             |
-                        +------v------+
-                           ASSIGNING
+```mermaid
+stateDiagram-v2
+    [*] --> REQUESTED
+    REQUESTED --> ASSIGNING
+    ASSIGNING --> ASSIGNED
+    ASSIGNING --> WAITING_FOR_AGENT
+    ASSIGNING --> RETRY_PENDING
+    WAITING_FOR_AGENT --> ASSIGNING: Subsequent assignment attempt
+    RETRY_PENDING --> ASSIGNING: Subsequent retry
 ```
+
+The diagram describes logical state transitions. Automatic background retries and automatic wake-up for waiting handoffs are not implemented.
 
 ## Client Idempotency
 
@@ -339,6 +318,7 @@ If the Handoff Service retries the same assignment after a timeout, the Queue Se
 ## Retries
 
 The Handoff Service retries transient-looking failures such as:
+
 - connection failure
 - timeout
 - HTTP 500
@@ -445,9 +425,37 @@ Run:
 pytest -v
 ```
 
-Stage 3 includes a concurrency integration test that sends multiple assignment requests concurrently.
+The integration suite includes a concurrency test that sends multiple assignment requests concurrently.
 
 The important verification is not only that the HTTP calls succeed, but also that the database invariants remain correct.
+
+## Observability and Local Monitoring
+
+The `observability/` package contains modules for request context, structured logging, metrics, HTTP middleware and tracing. The `monitoring/` directory contains a Docker Compose configuration and Prometheus configuration for local monitoring.
+
+| Component | Purpose |
+| --- | --- |
+| Structured logging | Request context and diagnostic logging |
+| Prometheus | Application metrics and scraping |
+| OpenTelemetry | Request tracing instrumentation |
+| Grafana | Local monitoring and visualization tooling |
+
+To start the configured monitoring stack from the repository root:
+
+```powershell
+docker compose -f monitoring/docker-compose.yml config
+docker compose -f monitoring/docker-compose.yml up -d
+```
+
+Inspect `monitoring/docker-compose.yml` for the configured services and published ports, and `monitoring/prometheus/prometheus.yml` for scrape targets. Start both application services, exercise the APIs using Swagger, and inspect logs, metrics and trace export where configured. A configured OTLP receiver is required for collecting traces.
+
+To stop the monitoring stack:
+
+```powershell
+docker compose -f monitoring/docker-compose.yml down
+```
+
+Local observability components are included; end-to-end trace collection, dashboard configuration and production monitoring readiness are not asserted here.
 
 ## Security Notes
 
@@ -474,6 +482,7 @@ for the detailed architecture, failure model, concurrency reasoning, scaling dis
 ## Current Limitations
 
 RelayOps currently does not include:
+
 - automatic background retry processing
 - automatic wake-up for waiting handoffs
 - authentication
@@ -481,8 +490,7 @@ RelayOps currently does not include:
 - tenant isolation
 - rate limiting
 - load balancing
-- production observability
-- distributed tracing
+- production-grade observability infrastructure and validated end-to-end trace collection
 - event publishing
 - advanced agent-routing strategies
 - separate physical databases per service
@@ -490,30 +498,24 @@ RelayOps currently does not include:
 ## Future Improvements
 
 Possible future additions:
+
 - automatic retry worker
 - agent availability events
 - multi-tenant routing
 - authentication and authorization
 - rate limiting
 - load balancing
-- metrics, logs, and tracing
+- production monitoring, alerting and validated distributed trace collection
 - audit event publishing
 - SLA-aware routing
 - language-aware agent matching
 
-## Day 10 Learning Outcomes
+## Engineering Trade-offs
 
-RelayOps demonstrates:
-- real microservice ownership boundaries
-- synchronous service-to-service communication
-- partial failures
-- durable distributed state
-- state-machine modeling
-- idempotent public APIs
-- idempotent internal APIs
-- safe bounded retries
-- crash recovery
-- PostgreSQL transactions
-- concurrency control
-- horizontal-scaling reasoning
-- distributed-system trade-offs
+- Synchronous HTTP keeps the service interaction explicit but couples assignment availability to the Queue Service.
+- A shared PostgreSQL instance simplifies local setup; separate schemas retain logical ownership without physical database isolation.
+- Database-backed idempotency and row locks prioritize correctness during retries and concurrent assignment requests.
+- Persisted state enables recovery after restarts, but automatic retry scheduling requires an additional worker.
+- Message brokers, distributed caches and LLM functionality are deliberately outside the current scope.
+
+See [system-design.md](docs/system-design.md) for additional design reasoning and scaling considerations.
